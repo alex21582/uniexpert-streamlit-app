@@ -1,0 +1,6 @@
+langchain==0.3.27
+langchain_chroma==0.2.6
+langchain_core==0.3.79
+langchain_openai==0.3.35
+psycopg2_binary==2.9.11
+streamlit==1.43.2
