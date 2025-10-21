@@ -4,18 +4,28 @@ alexey.savostin@gmail.com
 """
 
 import streamlit as st
+import re
 import uuid  # Для генерации ID сессии
 from rag_agent_logic import (
     initialize_components,  # функция инициализации
     format_sources_for_display_v3,
     invoke_rag_and_log,
     update_record_feedback,
+    get_all_document_sources,
     pref
 )
 from config import setup_logger
 
 logger = setup_logger(name=__name__)
 # logger.disabled = True
+
+# Поиск в запросе вывода списка документов
+list_docs_pattern = re.compile(
+    r"^(покажи|дай|выведи|отобрази|представь|какие|по\s*каким|весь|полный)?\s*(.*?)\s*("
+    r"список|перечень|состав|перечисли|что\s+входит)?\s*(нормативн(ых|ые|ой)\s+)?(документ(ы|ов)?|положен("
+    r"ия|ий)?|правил(а|)|приказ(ы|ов)?|актов?)\s*(в\s*(системе|базе|реестре|вуза|университета))?\s*\??$",
+    re.IGNORECASE | re.UNICODE
+)
 
 st.set_page_config(page_title="Униэксперт", page_icon="static/page_icon.png",
                    initial_sidebar_state="collapsed", layout="wide")  # Настройка страницы
@@ -120,6 +130,7 @@ for i, message in enumerate(st.session_state.messages):
                         st.session_state.feedback_given_for_last_response = True
                         st.rerun()  # Перезапускаем скрипт
 
+
 # Поле ввода пользователя
 if prompt := st.chat_input("Ваш вопрос: "):
     # Сбрасываем флаг фидбека при новом вопросе
@@ -132,55 +143,74 @@ if prompt := st.chat_input("Ваш вопрос: "):
         st.markdown(prompt)
 
     if st.session_state.components_initialized:
-        with st.chat_message("assistant"):
-            with st.spinner("Думаю..."):
-                try:
-                    current_config_params = {
-                        "model_name": pref.OPENAI_MODEL_NAME,
-                        "retriever_k": pref.RETRIEVER_K,
-                        "llm_temperature": pref.LLM_TEMPERATURE,
-                        "username": "anonymous"
-                    }
-                    response, record_id = invoke_rag_and_log(
-                        session_id=st.session_state.session_id,
-                        question=prompt,
-                        config_params=current_config_params
-                    )
-                    # Сохраняем ID последней записи в состояние сессии
-                    st.session_state.last_response_record_id = record_id
+        if list_docs_pattern.match(prompt.strip()):
+            # .match() проверяет совпадение с НАЧАЛА строки
+            with st.chat_message("assistant"):
+                with st.spinner("Составляю список документов..."):
+                    st.markdown("Вот список нормативных документов, по которым я могу осуществлять поиск:")
 
-                    answer = response.get("answer", "...")
-                    source_documents = response.get("source_documents", [])
+                    # Вызываем нашу новую функцию
+                    doc_list = get_all_document_sources()
 
-                    st.markdown(answer)
+                    # Форматируем в виде нумерованного списка
+                    formatted_list = "\n".join(f"{i + 1}. {doc_name}" for i, doc_name in enumerate(doc_list))
+                    st.markdown(formatted_list)
 
-                    # Форматируем и отображаем источники
-                    sources_list = format_sources_for_display_v3(source_documents)
-
-                    if sources_list:
-                        with st.expander("Источники ответа:", expanded=True):
-                            for source in sources_list:
-                                st.markdown(f"**Источник/Фрагмент {source['id']}:** {source['title']}")
-                                # Отображаем ПОЛНОСТЬЮ содержимое релевантного чанка
-                                st.info(f"{source['content_preview']}")
-
-                    # Сохраняем ответ ассистента в историю Streamlit
+                    # Сохраняем этот "специальный" ответ в историю, без источников и фидбека
                     st.session_state.messages.append({
                         "role": "assistant",
-                        "content": answer,
-                        "sources": sources_list  # Сохраняем новый формат
+                        "content": "Вот список нормативных документов, по которым я могу осуществлять поиск:\n" + formatted_list
                     })
+        else:
+            with st.chat_message("assistant"):
+                with st.spinner("Думаю..."):
+                    try:
+                        current_config_params = {
+                            "model_name": pref.OPENAI_MODEL_NAME,
+                            "retriever_k": pref.RETRIEVER_K,
+                            "llm_temperature": pref.LLM_TEMPERATURE,
+                            "username": "anonymous"
+                        }
+                        response, record_id = invoke_rag_and_log(
+                            session_id=st.session_state.session_id,
+                            question=prompt,
+                            config_params=current_config_params
+                        )
+                        # Сохраняем ID последней записи в состояние сессии
+                        st.session_state.last_response_record_id = record_id
 
-                    st.rerun()
+                        answer = response.get("answer", "...")
+                        source_documents = response.get("source_documents", [])
 
-                except Exception as e:
-                    st.error(f"Произошла ошибка при обработке вашего запроса( Обратитесь к разработчике")
-                    logger.error(f"Streamlit: Произошла ошибка при обработке запроса: {e}")
-                    # Сохраняем сообщение об ошибке в историю
-                    st.session_state.messages.append({
-                        "role": "assistant",
-                        "content": f"Извините, произошла ошибка. Пожалуйста, попробуйте позже."
-                    })
+                        st.markdown(answer)
+
+                        # Форматируем и отображаем источники
+                        sources_list = format_sources_for_display_v3(source_documents)
+
+                        if sources_list:
+                            with st.expander("Источники ответа:", expanded=True):
+                                for source in sources_list:
+                                    st.markdown(f"**Источник/Фрагмент {source['id']}:** {source['title']}")
+                                    # Отображаем ПОЛНОСТЬЮ содержимое релевантного чанка
+                                    st.info(f"{source['content_preview']}")
+
+                        # Сохраняем ответ ассистента в историю Streamlit
+                        st.session_state.messages.append({
+                            "role": "assistant",
+                            "content": answer,
+                            "sources": sources_list  # Сохраняем новый формат
+                        })
+
+                        st.rerun()
+
+                    except Exception as e:
+                        st.error(f"Произошла ошибка при обработке вашего запроса( Обратитесь к разработчике")
+                        logger.error(f"Streamlit: Произошла ошибка при обработке запроса: {e}")
+                        # Сохраняем сообщение об ошибке в историю
+                        st.session_state.messages.append({
+                            "role": "assistant",
+                            "content": f"Извините, произошла ошибка. Пожалуйста, попробуйте позже."
+                        })
     else:
         st.error("Что-то пошло не так( Обратитесь к разработчику.")
         logger.error("Streamlit: Попытка задать вопрос, но компоненты не инициализированы.")

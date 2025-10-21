@@ -35,6 +35,7 @@ logger.debug(f"Переменные окружения {pref}")
 
 chat_logger_instance = None
 rag_chain_instance = None
+vectordb_instance = None
 
 DEFAULT_SYSTEM_PROMPT_TEXT = """You are an intelligent assistant that helps university staff and students understand 
 internal documentation. Instructions: 
@@ -139,7 +140,7 @@ def initialize_components(openai_api_key: str, db_connection_string: str):
     Инициализирует все глобальные компоненты (RAG-цепочку и логгер БД) один раз.
     Это замена старой функции init_rag_chain_with_memory.
     """
-    global chat_logger_instance, rag_chain_instance
+    global chat_logger_instance, rag_chain_instance, vectordb_instance
 
     if chat_logger_instance and rag_chain_instance:
         logger.info("Компоненты уже инициализированы.")
@@ -154,12 +155,12 @@ def initialize_components(openai_api_key: str, db_connection_string: str):
     # 2. Инициализация RAG-цепочки (код из старой init_rag_chain_with_memory)
     try:
         embeddings = OpenAIEmbeddings(api_key=openai_api_key, chunk_size=pref.CHUNK_SIZE)
-        vectordb = Chroma(
+        vectordb_instance = Chroma(
             persist_directory=pref.DB_PATH,
             collection_name=pref.COLLECTION_NAME,
             embedding_function=embeddings
         )
-        retriever = vectordb.as_retriever(search_kwargs={"k": pref.RETRIEVER_K})
+        retriever = vectordb_instance.as_retriever(search_kwargs={"k": pref.RETRIEVER_K})
         llm = ChatOpenAI(
             model_name=pref.OPENAI_MODEL_NAME,
             api_key=openai_api_key,
@@ -194,6 +195,42 @@ def initialize_components(openai_api_key: str, db_connection_string: str):
         output_messages_key="answer"
     )
     logger.info("Цепочка RAG с памятью успешно инициализирована.")
+
+
+def get_all_document_sources() -> List[str]:
+    """
+    Извлекает список уникальных полных названий документов из векторной базы.
+    """
+    if not vectordb_instance:
+        logger.error("Vectordb не инициализирована. Невозможно получить список документов.")
+        return ["Ошибка: база данных не доступна."]
+
+    try:
+        # get() без параметров вернет все записи. Указываем include=["metadatas"], чтобы не тащить лишнего.
+        all_records = vectordb_instance.get(include=["metadatas"])
+
+        if not all_records or not all_records.get("metadatas"):
+            return ["В базе данных пока нет документов."]
+
+        # Используем 'full_title', который добавил ранее.
+        # Откатываемся к 'source', если 'full_title' нет.
+        unique_titles = set()
+        for metadata in all_records["metadatas"]:
+            if metadata.get("full_title"):
+                unique_titles.add(metadata["full_title"])
+            elif metadata.get("source"):
+                # Берем имя файла без расширения как запасной вариант
+                filename = os.path.basename(metadata["source"])
+                title, _ = os.path.splitext(filename)
+                unique_titles.add(title)
+
+        if not unique_titles:
+            return ["Не удалось извлечь названия документов."]
+
+        return sorted(list(unique_titles))
+    except Exception as e:
+        logger.error(f"Ошибка при извлечении списка документов из ChromaDB: {e}")
+        return ["Произошла ошибка при получении списка документов."]
 
 
 def invoke_rag_and_log(session_id, question, config_params):
